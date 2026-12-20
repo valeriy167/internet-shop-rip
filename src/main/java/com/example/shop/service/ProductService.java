@@ -4,11 +4,16 @@ import com.example.shop.dto.request.*;
 import com.example.shop.dto.response.*;
 import com.example.shop.entity.Product;
 import com.example.shop.entity.Stock;
+import com.example.shop.exception.CacheException;
 import com.example.shop.exception.ConflictException;
 import com.example.shop.exception.NotFoundException;
 import com.example.shop.repository.ProductRepository;
 import com.example.shop.repository.StockRepository;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import java.time.Duration;
 import java.util.List;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -16,31 +21,76 @@ import org.springframework.transaction.annotation.Transactional;
 public class ProductService {
     private final ProductRepository products;
     private final StockRepository stocks;
+    private final StringRedisTemplate redis;
+    private final ObjectMapper mapper;
 
-    public ProductService(ProductRepository products, StockRepository stocks) {
+    private static final String PRODUCT_KEY_PREFIX = "product:";
+    private static final String ALL_PRODUCTS_KEY = "products:all";
+    private static final Duration PRODUCT_TTL = Duration.ofMinutes(10);
+    private static final Duration LIST_TTL = Duration.ofMinutes(5);
+
+    public ProductService(ProductRepository products, StockRepository stocks,
+                          StringRedisTemplate redis, ObjectMapper mapper) {
         this.products = products; this.stocks = stocks;
+        this.redis = redis; this.mapper = mapper;
     }
 
     @Transactional
     public ProductResponse create(ProductCreateRequest r) {
         Product p = products.save(
                 new Product(r.name(), r.description(), r.category(), r.price(), r.manufacturer()));
+        invalidateAllProductsCache();
         return ProductResponse.from(p);
     }
 
     @Transactional(readOnly = true)
-    public List<ProductResponse> findAll() {
-        return products.findAll().stream().map(ProductResponse::from).toList();
+    public ProductResponse get(long id) {
+        String key = PRODUCT_KEY_PREFIX + id;
+        String cached = redis.opsForValue().get(key);
+        if (cached != null) {
+            try {
+                return mapper.readValue(cached, ProductResponse.class);
+            } catch (Exception e) {
+                throw new CacheException("Failed to deserialize product " + id, e);
+            }
+        }
+        Product p = find(id);
+        ProductResponse response = ProductResponse.from(p);
+        try {
+            redis.opsForValue().set(key, mapper.writeValueAsString(response), PRODUCT_TTL);
+        } catch (Exception e) {
+            throw new CacheException("Failed to cache product " + id, e);
+        }
+        return response;
     }
 
     @Transactional(readOnly = true)
-    public ProductResponse get(long id) { return ProductResponse.from(find(id)); }
+    public List<ProductResponse> findAll() {
+        String cached = redis.opsForValue().get(ALL_PRODUCTS_KEY);
+        if (cached != null) {
+            try {
+                return mapper.readValue(cached, new TypeReference<List<ProductResponse>>() {});
+            } catch (Exception e) {
+                throw new CacheException("Failed to deserialize products list", e);
+            }
+        }
+        List<ProductResponse> list = products.findAll().stream()
+                .map(ProductResponse::from).toList();
+        try {
+            redis.opsForValue().set(ALL_PRODUCTS_KEY, mapper.writeValueAsString(list), LIST_TTL);
+        } catch (Exception e) {
+            throw new CacheException("Failed to cache products list", e);
+        }
+        return list;
+    }
 
-    @Transactional // изменение сохранится само при коммите (dirty checking)
+    @Transactional
     public ProductResponse update(long id, ProductUpdateRequest r) {
         Product p = find(id);
         p.setName(r.name()); p.setDescription(r.description()); p.setCategory(r.category());
         p.setPrice(r.price()); p.setManufacturer(r.manufacturer());
+        redis.delete(PRODUCT_KEY_PREFIX + id);
+        invalidateAllProductsCache();
         return ProductResponse.from(p);
     }
 
@@ -52,18 +102,26 @@ public class ProductService {
         }
         stocks.deleteByProductId(p.getId());
         products.delete(p);
+        redis.delete(PRODUCT_KEY_PREFIX + id);
+        invalidateAllProductsCache();
     }
 
     @Transactional
     public StockResponse addStock(long productId, StockCreateRequest r) {
         Product p = find(productId);
-        return StockResponse.from(stocks.save(new Stock(p, r.warehouse(), r.quantity())));
+        StockResponse resp = StockResponse.from(stocks.save(new Stock(p, r.warehouse(), r.quantity())));
+        invalidateAllProductsCache();
+        return resp;
     }
 
     @Transactional(readOnly = true)
     public List<StockResponse> getStock(long productId) {
         find(productId);
         return stocks.findByProductId(productId).stream().map(StockResponse::from).toList();
+    }
+
+    private void invalidateAllProductsCache() {
+        redis.delete(ALL_PRODUCTS_KEY);
     }
 
     private Product find(long id) {
