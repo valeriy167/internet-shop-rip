@@ -1,16 +1,33 @@
 package com.example.shop.entity;
 
+import jakarta.persistence.*;
+
+@Entity
+@Table(name = "stocks")
 public class Stock {
-    private final long id;
-    private final long productId;
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @ManyToOne(fetch = FetchType.LAZY, optional = false)
+    @JoinColumn(name = "product_id", nullable = false)
+    private Product product;
+
+    @Column(nullable = false)
     private String warehouse;
+
+    @Column(nullable = false)
     private int quantity;
 
-    public Stock(long id, long productId, String warehouse, int quantity) {
-        this.id = id; this.productId = productId; this.warehouse = warehouse; this.quantity = quantity;
+    protected Stock() { }
+
+    public Stock(Product product, String warehouse, int quantity) {
+        this.product = product; this.warehouse = warehouse; this.quantity = quantity;
     }
-    public long getId() { return id; }
-    public long getProductId() { return productId; }
+
+    public Long getId() { return id; }
+    public Product getProduct() { return product; }
     public String getWarehouse() { return warehouse; }
     public void setWarehouse(String warehouse) { this.warehouse = warehouse; }
     public int getQuantity() { return quantity; }

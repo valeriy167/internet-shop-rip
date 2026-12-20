@@ -1,45 +1,23 @@
 package com.example.shop.repository;
 
 import com.example.shop.entity.Stock;
-import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Repository;
+import jakarta.persistence.LockModeType;
+import java.util.List;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
-@Repository
-public class StockRepository {
-    private final Map<Long, Stock> storage = new ConcurrentHashMap<>();
-    private final AtomicLong seq = new AtomicLong(1);
+public interface StockRepository extends JpaRepository<Stock, Long> {
 
-    public Stock add(long productId, String warehouse, int quantity) {
-        Stock s = new Stock(seq.getAndIncrement(), productId, warehouse, quantity);
-        storage.put(s.getId(), s);
-        return s;
-    }
+    List<Stock> findByProductId(Long productId);
 
-    public List<Stock> findByProductId(long productId) {
-        return storage.values().stream().filter(s -> s.getProductId() == productId).toList();
-    }
+    @Query("select coalesce(sum(s.quantity), 0) from Stock s where s.product.id = :productId")
+    int availableQuantity(@Param("productId") Long productId);
 
-    public int availableQuantity(long productId) {
-        return findByProductId(productId).stream().mapToInt(Stock::getQuantity).sum();
-    }
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select s from Stock s where s.product.id = :productId order by s.id")
+    List<Stock> findByProductIdForUpdate(@Param("productId") Long productId);
 
-    public synchronized void decrease(long productId, int qty) {
-        for (Stock s : findByProductId(productId)) {
-            if (s.getQuantity() >= qty) { s.setQuantity(s.getQuantity() - qty); return; }
-        }
-        throw new IllegalStateException("Not enough stock"); // недостижимо: проверка в сервисе
-    }
-
-    public synchronized void increase(long productId, int qty) {
-        List<Stock> list = findByProductId(productId);
-        if (list.isEmpty()) { add(productId, "main", qty); return; }
-        Stock s = list.get(0);
-        s.setQuantity(s.getQuantity() + qty);
-    }
-
-    public void deleteByProductId(long productId) {
-        storage.values().removeIf(s -> s.getProductId() == productId);
-    }
+    void deleteByProductId(Long productId);
 }
