@@ -1,28 +1,44 @@
 package com.example.shop.service;
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 import com.example.shop.dto.request.OrderCreateRequest;
 import com.example.shop.dto.request.OrderItemRequest;
 import com.example.shop.dto.response.OrderResponse;
 import com.example.shop.entity.*;
+import com.example.shop.exception.CacheException;
 import com.example.shop.exception.ConflictException;
 import com.example.shop.exception.NotFoundException;
 import com.example.shop.repository.OrderRepository;
 import com.example.shop.repository.ProductRepository;
 import com.example.shop.repository.StockRepository;
 import java.math.BigDecimal;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.*;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+
 
 @Service
 public class OrderService {
     private final OrderRepository orders;
     private final ProductRepository products;
     private final StockRepository stocks;
+    private final StringRedisTemplate redis;
+    private final ObjectMapper mapper;
 
-    public OrderService(OrderRepository orders, ProductRepository products, StockRepository stocks) {
+    private static final String ORDER_KEY_PREFIX = "order:";
+    private static final String CUSTOMER_LIST_KEY = "customer:";
+    private static final Duration ORDER_TTL = Duration.ofMinutes(10);
+    private static final Duration LIST_TTL = Duration.ofMinutes(5);
+
+    public OrderService(OrderRepository orders, ProductRepository products,
+                        StockRepository stocks, StringRedisTemplate redis,
+                        ObjectMapper mapper) {
         this.orders = orders; this.products = products; this.stocks = stocks;
+        this.redis = redis; this.mapper = mapper;
     }
 
     @Transactional
@@ -70,16 +86,67 @@ public class OrderService {
         });
 
         orders.save(order);
+        invalidateCustomerOrdersCache(r.customerId());
         return OrderResponse.from(order);
     }
 
     @Transactional(readOnly = true)
-    public OrderResponse get(long id) { return OrderResponse.from(find(id)); }
+    public OrderResponse get(long id) {
+        String key = ORDER_KEY_PREFIX + id;
+        String cached = redis.opsForValue().get(key);
+        if (cached != null) {
+            try {
+                return mapper.readValue(cached, OrderResponse.class);
+            } catch (Exception e) {
+                throw new CacheException("Failed to deserialize order " + id, e);
+            }
+        }
+        Order o = find(id);
+        OrderResponse response = OrderResponse.from(o);
+        try {
+            redis.opsForValue().set(key, mapper.writeValueAsString(response), ORDER_TTL);
+        } catch (Exception e) {
+            throw new CacheException("Failed to cache order " + id, e);
+        }
+        return response;
+    }
 
     @Transactional(readOnly = true)
     public List<OrderResponse> findByCustomer(long customerId) {
-        return orders.findByCustomerIdOrderByIdAsc(customerId).stream()
-                .map(OrderResponse::from).toList();
+        String listKey = CUSTOMER_LIST_KEY + customerId;
+        List<String> cachedIds = redis.opsForList().range(listKey, 0, -1);
+
+        if (cachedIds != null && !cachedIds.isEmpty()) {
+            List<OrderResponse> result = new ArrayList<>();
+            for (String idStr : cachedIds) {
+                String orderKey = ORDER_KEY_PREFIX + idStr;
+                String cached = redis.opsForValue().get(orderKey);
+                if (cached != null) {
+                    try {
+                        result.add(mapper.readValue(cached, OrderResponse.class));
+                    } catch (Exception e) {
+                        throw new CacheException("Failed to deserialize order " + idStr, e);
+                    }
+                }
+            }
+            return result;
+        }
+
+        List<Order> dbOrders = orders.findByCustomerIdOrderByIdAsc(customerId);
+        List<OrderResponse> result = new ArrayList<>();
+        for (Order o : dbOrders) {
+            OrderResponse resp = OrderResponse.from(o);
+            result.add(resp);
+            try {
+                redis.opsForValue().set(ORDER_KEY_PREFIX + o.getId(),
+                        mapper.writeValueAsString(resp), ORDER_TTL);
+                redis.opsForList().rightPush(listKey, String.valueOf(o.getId()));
+            } catch (Exception e) {
+                throw new CacheException("Failed to cache order " + o.getId(), e);
+            }
+        }
+        redis.expire(listKey, LIST_TTL);
+        return result;
     }
 
     @Transactional
@@ -89,6 +156,8 @@ public class OrderService {
             throw new ConflictException("Only PENDING order can be confirmed, current: " + o.getStatus());
         }
         o.setStatus(OrderStatus.CONFIRMED);
+        redis.delete(ORDER_KEY_PREFIX + id);
+        invalidateCustomerOrdersCache(o.getCustomerId());
         return OrderResponse.from(o);
     }
 
@@ -102,7 +171,13 @@ public class OrderService {
             returnStock(item.getProduct().getId(), item.getQuantity());
         }
         o.setStatus(OrderStatus.CANCELLED);
+        redis.delete(ORDER_KEY_PREFIX + id);
+        invalidateCustomerOrdersCache(o.getCustomerId());
         return OrderResponse.from(o);
+    }
+
+    private void invalidateCustomerOrdersCache(long customerId) {
+        redis.delete(CUSTOMER_LIST_KEY + customerId);
     }
 
     private void returnStock(Long productId, int qty) {
