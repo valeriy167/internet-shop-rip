@@ -11,7 +11,8 @@ public record OrderResponse(long id, long customerId, List<Item> items,
 
     public record Item(long productId, String productName, int quantity, BigDecimal priceAtOrder) {
         static Item from(OrderItem i) {
-            return new Item(i.getProductId(), i.getProductName(), i.getQuantity(), i.getPriceAtOrder());
+            return new Item(i.getProduct().getId(), i.getProduct().getName(),
+                    i.getQuantity(), i.getPriceAtOrder());
         }
     }
 
