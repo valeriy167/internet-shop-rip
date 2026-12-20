@@ -1,10 +1,10 @@
 package com.example.shop.service;
-import com.fasterxml.jackson.databind.ObjectMapper;
 
 import com.example.shop.dto.request.OrderCreateRequest;
 import com.example.shop.dto.request.OrderItemRequest;
 import com.example.shop.dto.response.OrderResponse;
 import com.example.shop.entity.*;
+import com.example.shop.event.OrderEvent;
 import com.example.shop.exception.CacheException;
 import com.example.shop.exception.ConflictException;
 import com.example.shop.exception.NotFoundException;
@@ -14,12 +14,15 @@ import com.example.shop.repository.StockRepository;
 import java.math.BigDecimal;
 import java.time.Duration;
 import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
-import org.springframework.data.redis.core.RedisTemplate;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import reactor.core.publisher.Mono;
+import reactor.core.scheduler.Schedulers;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 
 @Service
 public class OrderService {
@@ -28,6 +31,7 @@ public class OrderService {
     private final StockRepository stocks;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
+    private final KafkaProducerService kafkaProducer;
 
     private static final String ORDER_KEY_PREFIX = "order:";
     private static final String CUSTOMER_LIST_KEY = "customer:";
@@ -36,9 +40,10 @@ public class OrderService {
 
     public OrderService(OrderRepository orders, ProductRepository products,
                         StockRepository stocks, StringRedisTemplate redis,
-                        ObjectMapper mapper) {
+                        ObjectMapper mapper, KafkaProducerService kafkaProducer) {
         this.orders = orders; this.products = products; this.stocks = stocks;
         this.redis = redis; this.mapper = mapper;
+        this.kafkaProducer = kafkaProducer;
     }
 
     @Transactional
@@ -87,6 +92,16 @@ public class OrderService {
 
         orders.save(order);
         invalidateCustomerOrdersCache(r.customerId());
+        
+        // Отправляем событие в Kafka
+        kafkaProducer.sendOrderEvent(new OrderEvent(
+            UUID.randomUUID().toString(),
+            "CREATED",
+            order.getId(),
+            r.customerId(),
+            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        ));
+        
         return OrderResponse.from(order);
     }
 
@@ -149,6 +164,15 @@ public class OrderService {
         return result;
     }
 
+    // Реактивный метод: Mono<OrderResponse> — неблокирующее получение заказа
+    public Mono<OrderResponse> getOrderReactive(long id) {
+        return Mono.fromCallable(() -> {
+            Order o = orders.findById(id)
+                    .orElseThrow(() -> new NotFoundException("Order not found: id=" + id));
+            return OrderResponse.from(o);
+        }).subscribeOn(Schedulers.boundedElastic());
+    }
+
     @Transactional
     public OrderResponse confirm(long id) {
         Order o = find(id);
@@ -173,6 +197,16 @@ public class OrderService {
         o.setStatus(OrderStatus.CANCELLED);
         redis.delete(ORDER_KEY_PREFIX + id);
         invalidateCustomerOrdersCache(o.getCustomerId());
+        
+        // Отправляем событие в Kafka
+        kafkaProducer.sendOrderEvent(new OrderEvent(
+            UUID.randomUUID().toString(),
+            "CANCELLED",
+            o.getId(),
+            o.getCustomerId(),
+            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        ));
+        
         return OrderResponse.from(o);
     }
 

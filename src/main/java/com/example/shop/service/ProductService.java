@@ -4,6 +4,7 @@ import com.example.shop.dto.request.*;
 import com.example.shop.dto.response.*;
 import com.example.shop.entity.Product;
 import com.example.shop.entity.Stock;
+import com.example.shop.event.ProductEvent;
 import com.example.shop.exception.CacheException;
 import com.example.shop.exception.ConflictException;
 import com.example.shop.exception.NotFoundException;
@@ -12,7 +13,10 @@ import com.example.shop.repository.StockRepository;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.time.Duration;
+import java.time.LocalDateTime;
+import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.UUID;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -23,6 +27,7 @@ public class ProductService {
     private final StockRepository stocks;
     private final StringRedisTemplate redis;
     private final ObjectMapper mapper;
+    private final KafkaProducerService kafkaProducer;
 
     private static final String PRODUCT_KEY_PREFIX = "product:";
     private static final String ALL_PRODUCTS_KEY = "products:all";
@@ -30,9 +35,11 @@ public class ProductService {
     private static final Duration LIST_TTL = Duration.ofMinutes(5);
 
     public ProductService(ProductRepository products, StockRepository stocks,
-                          StringRedisTemplate redis, ObjectMapper mapper) {
+                          StringRedisTemplate redis, ObjectMapper mapper,
+                          KafkaProducerService kafkaProducer) {
         this.products = products; this.stocks = stocks;
         this.redis = redis; this.mapper = mapper;
+        this.kafkaProducer = kafkaProducer;
     }
 
     @Transactional
@@ -40,6 +47,16 @@ public class ProductService {
         Product p = products.save(
                 new Product(r.name(), r.description(), r.category(), r.price(), r.manufacturer()));
         invalidateAllProductsCache();
+        
+        // Отправляем событие в Kafka
+        kafkaProducer.sendProductEvent(new ProductEvent(
+            UUID.randomUUID().toString(),
+            "CREATED",
+            p.getId(),
+            p.getName(),
+            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        ));
+        
         return ProductResponse.from(p);
     }
 
@@ -91,6 +108,16 @@ public class ProductService {
         p.setPrice(r.price()); p.setManufacturer(r.manufacturer());
         redis.delete(PRODUCT_KEY_PREFIX + id);
         invalidateAllProductsCache();
+        
+        // Отправляем событие в Kafka
+        kafkaProducer.sendProductEvent(new ProductEvent(
+            UUID.randomUUID().toString(),
+            "UPDATED",
+            p.getId(),
+            p.getName(),
+            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        ));
+        
         return ProductResponse.from(p);
     }
 
@@ -104,6 +131,15 @@ public class ProductService {
         products.delete(p);
         redis.delete(PRODUCT_KEY_PREFIX + id);
         invalidateAllProductsCache();
+        
+        // Отправляем событие в Kafka
+        kafkaProducer.sendProductEvent(new ProductEvent(
+            UUID.randomUUID().toString(),
+            "DELETED",
+            p.getId(),
+            p.getName(),
+            LocalDateTime.now().format(DateTimeFormatter.ISO_LOCAL_DATE_TIME)
+        ));
     }
 
     @Transactional
