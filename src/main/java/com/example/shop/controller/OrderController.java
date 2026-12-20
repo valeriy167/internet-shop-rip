@@ -16,22 +16,22 @@ public class OrderController {
 
     public OrderController(OrderService service) { this.service = service; }
 
-    @PostMapping                                                    // 201 / 400 / 404 / 409
+    @PostMapping
     public ResponseEntity<OrderResponse> create(@Valid @RequestBody OrderCreateRequest r) {
         return ResponseEntity.status(HttpStatus.CREATED).body(service.create(r));
     }
 
-    @GetMapping("/{id}")                                            // 200 / 404
+    @GetMapping("/{id}")
     public OrderResponse get(@PathVariable long id) { return service.get(id); }
 
-    @GetMapping("/customer/{customerId}")                           // 200
+    @GetMapping("/customer/{customerId}")
     public List<OrderResponse> byCustomer(@PathVariable long customerId) {
         return service.findByCustomer(customerId);
     }
 
-    @PatchMapping("/{id}/confirm")                                  // 200 / 409
+    @PatchMapping("/{id}/confirm")
     public OrderResponse confirm(@PathVariable long id) { return service.confirm(id); }
 
-    @PatchMapping("/{id}/cancel")                                   // 200 / 409
+    @PatchMapping("/{id}/cancel")
     public OrderResponse cancel(@PathVariable long id) { return service.cancel(id); }
 }
