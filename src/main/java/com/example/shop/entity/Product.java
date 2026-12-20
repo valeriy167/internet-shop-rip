@@ -1,21 +1,40 @@
 package com.example.shop.entity;
 
+import jakarta.persistence.*;
 import java.math.BigDecimal;
 
+@Entity
+@Table(name = "products")
 public class Product {
-    private final long id;
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    @Column(nullable = false, length = 100)
     private String name;
+
+    @Column(length = 1000)
     private String description;
+
+    @Column(nullable = false)
     private String category;
+
+    @Column(nullable = false, precision = 12, scale = 2)
     private BigDecimal price;
+
+    @Column(length = 100)
     private String manufacturer;
 
-    public Product(long id, String name, String description, String category,
+    protected Product() { } // нужен JPA
+
+    public Product(String name, String description, String category,
                    BigDecimal price, String manufacturer) {
-        this.id = id; this.name = name; this.description = description;
-        this.category = category; this.price = price; this.manufacturer = manufacturer;
+        this.name = name; this.description = description; this.category = category;
+        this.price = price; this.manufacturer = manufacturer;
     }
-    public long getId() { return id; }
+
+    public Long getId() { return id; }
     public String getName() { return name; }
     public void setName(String name) { this.name = name; }
     public String getDescription() { return description; }
